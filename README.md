@@ -1,7 +1,6 @@
 # Transient-Stability-Prediction-Using-PSO-XGBoost
 
-
-Early prediction of transient rotor-angle stability in the IEEE 39-bus system using voltage and frequency measurements, with fixed and particle-swarm-tuned XGBoost.
+This project predicts whether a power system will remain transiently stable after a disturbance, using only a 500 ms window of bus voltage and frequency measurements. The dataset contains 4,524 PSS/E simulations of the IEEE 39-bus system, covering 1,508 contingencies (line faults, generator trips and load disconnections, alone and in simultaneous pairs) at three load levels
 
 **4,524 simulations · 1,508 contingencies · 3 load levels · 500-ms input window**
 
