@@ -1,0 +1,606 @@
+% Compile twice with pdfLaTeX. Keep the figures/ folder next to this file.
+% Author order follows the final project presentation.
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{tikz}
+\usepackage{graphicx}
+\usepackage{placeins}
+
+\title{Transient Stability Prediction Using PSO--XGBoost}
+\author{
+\IEEEauthorblockN{Ranasinghe R. A. L. S.}
+\IEEEauthorblockA{
+\textit{Department of Electrical Engineering}\\
+\textit{University of Moratuwa}\\
+Moratuwa, Sri Lanka\\
+\texttt{ranasingherals.22@uom.lk}
+}
+\and
+\IEEEauthorblockN{Dilhara P. H. G. D.}
+\IEEEauthorblockA{
+\textit{Department of Electrical Engineering}\\
+\textit{University of Moratuwa}\\
+Moratuwa, Sri Lanka\\
+\texttt{dilharaphgd.22@uom.lk}
+}
+\and
+\IEEEauthorblockN{Prof.~W.~D.~Prasad}
+\IEEEauthorblockA{
+\textit{Department of Electrical Engineering}\\
+\textit{University of Moratuwa}\\
+Moratuwa, Sri Lanka\\
+\texttt{prasadwd@uom.ac.lk}
+}
+}
+\newcommand{\TSI}{\mathrm{TSI}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This study evaluates particle swarm optimization (PSO) for early transient rotor-angle stability prediction with extreme gradient boosting (XGBoost). A PSS/E model of the IEEE 39-bus system produced 4,524 connected-network simulations across three loading conditions. The classifiers used voltage magnitude and bus frequency statistics from a 500-ms window. Reference labels were derived from the maximum separation of surviving generator rotor angles through 10~s. The load variants of each contingency were kept together during partitioning and five-fold cross-validation. On 681 test runs from 227 held-out contingencies, fixed and PSO-tuned XGBoost both achieved 97.06\% accuracy. The tuned model increased unstable-case recall from 95.58\% to 96.46\%, with missed unstable runs falling from 10 to 8 and false alarms rising from 10 to 12. The paired contingency bootstrap interval for the recall difference included zero. PSO tuning therefore changed the balance between missed instabilities and false alarms at the chosen threshold, with no increase in test accuracy.
+\end{abstract}
+
+\begin{IEEEkeywords}
+contingency grouping, particle swarm optimization, power system dynamics, transient stability assessment, XGBoost
+\end{IEEEkeywords}
+
+\section{Introduction}
+Transient rotor-angle stability concerns the ability of synchronous generators to remain in synchronism following a large disturbance \cite{kundur}. Time-domain simulation traces generator motion over a specified time horizon and can provide the reference outcome for a given operating condition and disturbance. For early screening, a classifier can use a short interval of bus measurements to estimate whether the subsequent rotor-angle trajectory will meet a specified stability criterion. The observation window determines how early such an estimate can be made.
+
+Previous work has applied XGBoost to post-fault stability prediction and used interpretation methods to examine decision factors \cite{chenTsa}. Related studies combine XGBoost with a factorization machine \cite{liFm} or use cascaded convolutional neural networks to assess batches of simulated contingencies \cite{yan}. This study focuses on whether PSO tuning improves a fixed XGBoost classifier when both use the same early voltage and frequency features. When each disturbance is simulated under several loading conditions, a split of individual runs can expose the classifier to variants of the same disturbance during both fitting and evaluation. The study therefore holds out complete contingencies and reports missed instabilities and false alarms alongside accuracy.
+
+\section{Test System and Dataset}
+\subsection{Contingency Design}
+The PSS/E study used a 50-Hz model of the IEEE 39-bus system at 98\%, 100\%, and 102\% of base load. The event list comprised 34 line faults, 12 load disconnections, and 10 generator trips. Each load level had 56 single-event candidates and $\binom{56}{2}=1{,}540$ distinct two-event candidates. The two events in a paired contingency were applied simultaneously. A connectivity check excluded one single-event and 87 paired cases per load level whose resulting line outages would split the network. The retained 1,508 contingencies comprised 55 single-event and 1,453 paired cases. Repeating these at three loads yielded the 4,524 simulations in Table~\ref{tab:dataset}.
+
+\begin{table}[t]
+\caption{Reference Labels by Operating Condition}
+\label{tab:dataset}
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Load level & Runs & Stable & Unstable & Unstable (\%)\\
+\midrule
+98\%  & 1,508 & 1,225 & 283 & 18.8\\
+100\% & 1,508 & 1,069 & 439 & 29.1\\
+102\% & 1,508 & 714 & 794 & 52.7\\
+\midrule
+Total & 4,524 & 3,008 & 1,516 & 33.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:patterns} pairs labels across loading conditions for the same disturbance. Across the three loads, 707 contingencies were always stable, 273 were always unstable, and 528 had at least one label change. The largest changing group was stable at light and base load and unstable at heavy load (353 contingencies). A few contingencies returned to a stable label as load increased. These cases illustrate why the load trend in Table~\ref{tab:dataset} is a population-level result. Keeping all variants together during splitting also prevents a training run from sharing its disturbance identity with a test run even when their labels differ.
+
+\begin{table}[t]
+\caption{Label Patterns Across Load for the 1,508 Contingencies}
+\label{tab:patterns}
+\centering
+\begin{tabular}{cccr}
+\toprule
+98\% & 100\% & 102\% & Contingencies\\
+\midrule
+S & S & S & 707\\
+S & S & U & 353\\
+S & U & S & 0\\
+S & U & U & 165\\
+U & S & S & 6\\
+U & S & U & 3\\
+U & U & S & 1\\
+U & U & U & 273\\
+\midrule
+\multicolumn{3}{l}{S: stable, U: unstable} & 1,508\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Disturbances began at 1.00~s. Line faults were scheduled to clear at 1.17~s with the associated branches tripped, and the simulation continued to 10.00~s. The exporter checked PSS/E return codes, required channels, and whether the trace reached the final time within tolerance. The analysis checked the CSV against the expected simulation IDs and contingency tags and verified the labels and finite input features. A paired-fault run with a reported solver warning was retained. Full convergence logs were unavailable.
+
+\subsection{Reference Stability Criterion}
+Let $G$ be the surviving generator set and $\delta_i(t)$ the recorded rotor angle of generator $i$ in degrees. The maximum simultaneous separation and the transient stability index (TSI) are
+\begin{align}
+\Delta\delta_{\max} &=
+\max_{t\in\mathcal{T}}
+\left[\max_{i\in G}\delta_i(t)-\min_{i\in G}\delta_i(t)\right],\\
+\TSI &= 100\frac{360^{\circ}-\Delta\delta_{\max}}
+                      {360^{\circ}+\Delta\delta_{\max}},
+\end{align}
+where $\mathcal{T}$ contains the recorded samples from 1.00 to 10.00~s. Tripped machines are excluded from $G$. A run is labelled stable ($y=0$) when $\TSI>0$ and unstable ($y=1$) when $\TSI\leq0$. Thus, a separation of exactly $360^{\circ}$ is classified as unstable. The evaluation measures agreement with this finite-horizon reference criterion.
+
+\subsection{Input Measurements}
+The classifier receives measurements from buses 30--39, giving ten voltage-magnitude channels in per unit and ten bus-frequency channels in hertz. The exporter converts per-unit frequency deviation $\Delta f_{\mathrm{pu}}$ using $f=f_0(1+\Delta f_{\mathrm{pu}})$, where $f_0=50$~Hz. As shown in Fig.~\ref{fig:timing}, cases involving a line fault use the interval 1.17--1.67~s. Generator trips and load disconnections without a line fault use 1.00--1.50~s.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=7.6cm,y=0.57cm,font=\scriptsize]
+\draw[->] (-0.018,0) -- (0.79,0) node[right] {s};
+\foreach \t/\lab in {0/1.00,0.17/1.17,0.50/1.50,0.67/1.67}{
+  \draw (\t,0.08)--(\t,-0.08) node[below] {\lab};
+  \draw[gray,densely dotted] (\t,0.13)--(\t,2.55);
+}
+\draw[line width=4pt] (0,0.75)--(0.5,0.75);
+\draw[gray,line width=4pt] (0.17,1.75)--(0.67,1.75);
+\node[anchor=west,inner sep=0pt] at (0,1.14) {Generator trip or load disconnection only};
+\node[anchor=west,inner sep=0pt] at (0.17,2.14) {Any line fault};
+\node[anchor=west,inner sep=0pt] at (0,2.83) {Disturbance onset};
+\end{tikzpicture}
+\caption{The 500-ms input window starts at event onset or scheduled line-fault clearance. Rotor-angle samples through 10~s define the reference label.}
+\label{fig:timing}
+\end{figure}
+
+The endpoint, maximum, minimum, peak-to-peak range, and population standard deviation of each channel give 100 candidate features. The exporter interpolates the endpoint when required. Rotor angles are reserved for reference labelling. Two archived base-load traces independently reproduced all 100 exported features and their labels. The respective TSI values were $+47.73$ for a stable run and $-85.00$ for an unstable run. In the unstable example, the separation first reached $360^{\circ}$ at 2.37~s, which is 0.70~s after the input window ended (Fig.~\ref{fig:trace}). The two traces support the feature reconstruction check. Their contingencies belong to the training partition.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=2.8cm,y=0.0034cm,font=\scriptsize]
+\fill[gray!17] (0.17,0) rectangle (0.67,900);
+\draw[gray,dashed] (0,360)--(2,360);
+\node[above right,inner sep=2pt] at (0.69,360) {$360^\circ$ threshold};
+\draw (0,900)--(0,0)--(2,0);
+\foreach \x/\s in {0/1.0,0.5/1.5,1/2.0,1.5/2.5,2/3.0}{
+  \draw (\x,0)--(\x,-13) node[below] {\s};
+}
+\foreach \y in {0,180,360,540,720,900}{
+  \draw (0,\y)--(-0.035,\y) node[left] {\y};
+}
+\node[rotate=90] at (-0.33,450) {Rotor-angle separation ($^\circ$)};
+\node at (1,-160) {Simulation time (s)};
+\begin{scope}[shift={(-1,0)}]
+\draw[thick] plot coordinates {
+(1.00,60.28) (1.02,60.41) (1.04,61.17) (1.06,62.42) (1.08,64.18) (1.10,66.43) (1.12,69.76)
+(1.14,74.77) (1.16,80.48) (1.18,86.95) (1.20,93.47) (1.22,98.89) (1.24,103.23) (1.26,106.77)
+(1.28,110.00) (1.30,112.50) (1.32,114.26) (1.34,115.31) (1.36,115.65) (1.38,115.30) (1.40,116.87)
+(1.42,119.00) (1.44,120.91) (1.46,122.59) (1.48,124.02) (1.50,125.21) (1.52,126.14) (1.54,126.82)
+(1.56,127.24) (1.58,127.39) (1.60,127.27) (1.62,126.89) (1.64,126.24) (1.66,125.32) (1.68,124.13)
+(1.70,122.68) (1.72,120.95) (1.74,118.96) (1.76,116.70) (1.78,114.17) (1.80,111.39) (1.82,108.34)
+(1.84,105.05) (1.86,101.51) (1.88,97.74) (1.90,93.74) (1.92,89.54) (1.94,85.15) (1.96,80.58)
+(1.98,78.43) (2.00,76.55) (2.02,74.52) (2.04,73.54) (2.06,72.28) (2.08,70.51) (2.10,68.28)
+(2.12,65.63) (2.14,62.61) (2.16,59.64) (2.18,56.60) (2.20,53.39) (2.22,50.15) (2.24,46.98)
+(2.26,44.22) (2.28,41.80) (2.30,39.55) (2.32,37.48) (2.34,35.81) (2.36,35.44) (2.38,35.45)
+(2.40,35.35) (2.42,35.56) (2.44,36.67) (2.46,38.16) (2.48,39.94) (2.50,41.94) (2.52,44.06)
+(2.54,46.22) (2.56,48.33) (2.58,50.31) (2.60,52.08) (2.62,53.58) (2.64,54.77) (2.66,55.59)
+(2.68,56.03) (2.70,56.08) (2.72,55.74) (2.74,55.04) (2.76,54.02) (2.78,52.70) (2.80,51.16)
+(2.82,49.46) (2.84,47.65) (2.86,45.88) (2.88,44.85) (2.90,43.91) (2.92,43.28) (2.94,42.63)
+(2.96,41.99) (2.98,41.42) (3.00,40.94)
+};
+\draw[thick,densely dotted] plot coordinates {
+(1.00,60.28) (1.02,60.49) (1.04,61.66) (1.06,63.56) (1.08,66.21) (1.10,69.60) (1.12,73.72)
+(1.14,78.55) (1.16,84.08) (1.18,90.30) (1.20,96.45) (1.22,102.37) (1.24,108.06) (1.26,113.49)
+(1.28,118.65) (1.30,123.53) (1.32,128.12) (1.34,132.44) (1.36,136.48) (1.38,140.26) (1.40,143.79)
+(1.42,147.07) (1.44,150.12) (1.46,152.96) (1.48,155.59) (1.50,158.03) (1.52,160.29) (1.54,162.39)
+(1.56,164.33) (1.58,166.13) (1.60,167.79) (1.62,169.34) (1.64,170.77) (1.66,172.12) (1.68,173.37)
+(1.70,174.55) (1.72,175.67) (1.74,176.74) (1.76,177.78) (1.78,178.79) (1.80,179.80) (1.82,180.82)
+(1.84,181.87) (1.86,182.97) (1.88,184.14) (1.90,185.41) (1.92,186.79) (1.94,188.33) (1.96,190.04)
+(1.98,191.98) (2.00,194.17) (2.02,196.67) (2.04,199.52) (2.06,202.77) (2.08,206.50) (2.10,210.77)
+(2.12,215.65) (2.14,221.24) (2.16,227.61) (2.18,234.87) (2.20,243.12) (2.22,252.44) (2.24,262.91)
+(2.26,274.59) (2.28,287.89) (2.30,303.67) (2.32,320.59) (2.34,338.39) (2.36,356.75) (2.37,366.02)
+(2.38,375.27) (2.40,393.51) (2.42,411.09) (2.44,427.70) (2.46,443.16) (2.48,457.38) (2.50,470.36)
+(2.52,482.19) (2.54,493.01) (2.56,503.02) (2.58,512.40) (2.60,521.37) (2.62,530.17) (2.64,539.02)
+(2.66,548.15) (2.68,557.80) (2.70,568.19) (2.72,579.56) (2.74,592.10) (2.76,606.00) (2.78,621.39)
+(2.80,638.34) (2.82,656.81) (2.84,676.64) (2.86,697.52) (2.88,719.02) (2.90,740.61) (2.92,761.76)
+(2.94,782.01) (2.96,801.06) (2.98,818.75) (3.00,835.09)
+};
+\end{scope}
+\draw[thick] (0.02,975)--(0.18,975) node[right] {Stable example};
+\draw[thick,densely dotted] (1.02,975)--(1.18,975) node[right] {Unstable example};
+\end{tikzpicture}
+\caption{Two archived base-load line-fault traces over 1--3~s. The shaded region marks the input window. The TSI label uses the full interval through 10~s.}
+\label{fig:trace}
+\end{figure}
+
+\section{Learning and Evaluation Methods}
+\subsection{Contingency Grouping and Feature Selection}
+A group contains all three loading variants of a contingency. Groups were assigned using a seeded hash within strata defined by the number of unstable labels among the base- and heavy-load variants. The two archived example contingencies were assigned to training. Table~\ref{tab:split} shows the resulting partitions. The project notebook records the split assignments and implements the analysis \cite{notebook}.
+
+Fig.~\ref{fig:workflow} shows how the partitions enter the analysis. The training set supplies the inputs for feature selection and the folds for model tuning. Once selection and tuning are complete, both configurations follow the same fitting and evaluation sequence.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+ workflowbox/.style={draw,rounded corners=1pt,align=center,minimum height=7.3mm,text width=30mm},
+ wide/.style={workflowbox,text width=72mm}]
+\node[wide] (source) at (0,0) {PSS/E runs \(\rightarrow\) 500-ms features and 10-s TSI labels};
+\node[wide] (split) at (0,-0.95) {Split by contingency (1,054 training, 227 validation, 227 test)};
+\node[wide] (train) at (0,-1.90) {Select 32 training features and tune PSO using grouped CV};
+\node[workflowbox] (fixed) at (-1.98,-2.85) {Fixed XGBoost settings};
+\node[workflowbox] (tuned) at (1.98,-2.85) {PSO-selected settings};
+\node[wide] (val) at (0,-3.80) {Fit both models on training runs and check validation scores};
+\node[wide] (refit) at (0,-4.75) {Refit both models on training and validation runs};
+\node[wide] (test) at (0,-5.70) {Evaluate both models on the same held-out test runs};
+\foreach \a/\b in {source/split,split/train,train/fixed,train/tuned,fixed/val,tuned/val,val/refit,refit/test}{
+   \draw[->] (\a.south)--(\b.north);
+}
+\end{tikzpicture}
+\caption{Study workflow. The test groups are reserved for final evaluation.}
+\label{fig:workflow}
+\end{figure}
+
+\begin{table}[t]
+\caption{Contingency-Grouped Data Partitions}
+\label{tab:split}
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Partition & Groups & Runs & Stable & Unstable\\
+\midrule
+Training & 1,054 & 3,162 & 2,106 & 1,056\\
+Validation & 227 & 681 & 447 & 234\\
+Test & 227 & 681 & 455 & 226\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Using only training rows, a greedy Pearson correlation filter kept one representative when the absolute correlation reached 0.98. The filter left 85 features. An XGBoost ranker trained on those features then attributed total split gain to each input by summing the split improvements credited to it. The smallest leading set reaching 95\% cumulative gain comprised 32 features, which accounted for 95.11\% of the total. Both models used the same 32 inputs. The leading feature was the endpoint of bus 37 voltage (28.07\% of gain), followed by the voltage ranges at buses 32 (18.84\%) and 31 (7.54\%).
+
+Table~\ref{tab:pruning} lists all 15 correlation removals. The filter follows the candidate input order and compares each input with already retained features. A retained representative can later fall outside the gain cutoff. Several exclusions pair two summaries of the same measurement, such as standard deviation and range, while others pair measurements from different buses with similar responses on the training runs.
+
+\begin{table}[t]
+\caption{Training-Set Correlation Pruning Decisions}
+\label{tab:pruning}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.3pt}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Removed feature & Kept at this stage & Pearson \(r\)\\
+\midrule
+\texttt{FREQ\_30\_std} & \texttt{FREQ\_30\_p2p} & 0.9963\\
+\texttt{FREQ\_31\_p2p} & \texttt{FREQ\_31\_max} & 0.9925\\
+\texttt{FREQ\_34\_at500ms} & \texttt{FREQ\_33\_at500ms} & 0.9980\\
+\texttt{FREQ\_34\_max} & \texttt{FREQ\_33\_max} & 0.9980\\
+\texttt{FREQ\_36\_at500ms} & \texttt{FREQ\_35\_at500ms} & 0.9952\\
+\texttt{FREQ\_38\_std} & \texttt{FREQ\_38\_p2p} & 0.9874\\
+\texttt{FREQ\_39\_max} & \texttt{FREQ\_39\_at500ms} & 0.9835\\
+\texttt{FREQ\_39\_std} & \texttt{FREQ\_39\_p2p} & 0.9971\\
+\texttt{VOLT\_31\_std} & \texttt{VOLT\_31\_p2p} & 0.9874\\
+\texttt{VOLT\_32\_std} & \texttt{VOLT\_32\_p2p} & 0.9896\\
+\texttt{VOLT\_34\_at500ms} & \texttt{VOLT\_33\_at500ms} & 0.9805\\
+\texttt{VOLT\_34\_min} & \texttt{VOLT\_33\_min} & 0.9866\\
+\texttt{VOLT\_34\_p2p} & \texttt{VOLT\_33\_p2p} & 0.9889\\
+\texttt{VOLT\_34\_std} & \texttt{VOLT\_33\_std} & 0.9886\\
+\texttt{VOLT\_38\_std} & \texttt{VOLT\_38\_p2p} & 0.9944\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:gain} shows the eight leading selected inputs. The first three are voltage features and together account for 54.45\% of total gain. Both frequency and voltage appear among the eight leading inputs, which together account for 75.22\%. Split gain is conditional on the model and its other inputs, so it does not quantify the independent effect of a measurement or its robustness to sensor loss.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.146cm,y=0.43cm,font=\scriptsize]
+\foreach \g in {0,10,20,30}{
+ \draw[gray!30] (\g,0)--(\g,8.35);
+ \node[below] at (\g,-0.10) {\g};
+}
+\foreach \y/\v/\name in {8/28.07/Bus 37 voltage endpoint,7/18.84/Bus 32 voltage range,
+  6/7.54/Bus 31 voltage range,5/7.43/Bus 38 frequency endpoint,
+  4/3.90/Bus 38 voltage range,3/3.51/Bus 38 minimum frequency,
+  2/2.97/Bus 31 frequency endpoint,1/2.95/Bus 37 voltage SD}{
+ \fill[black!68] (0,\y-0.31) rectangle (\v,\y+0.14);
+ \node[anchor=east,inner sep=3pt] at (0,\y-0.08) {\name};
+ \node[anchor=west,inner sep=2pt] at (\v,\y-0.08) {\v};
+}
+\draw (0,8.35)--(0,0)--(30,0);
+\node at (15,-1.05) {Share of total training split gain (\%)};
+\end{tikzpicture}
+\caption{Eight highest-gain inputs in the training XGBoost ranker. SD denotes population standard deviation.}
+\label{fig:gain}
+\end{figure}
+
+A descriptive screening step flagged training values outside $Q_1-1.5\,\mathrm{IQR}$ and $Q_3+1.5\,\mathrm{IQR}$. All flagged rows were retained because an extreme response can be physically meaningful under a severe disturbance. An IQR flag alone does not establish a simulation error.
+
+For bus 31 voltage range, the training quartiles were 0.0653 and 0.1730~p.u. The upper fence was approximately 0.3345~p.u., and 414 training observations were flagged. Retaining these observations preserves the range of responses represented in the training scenarios, including large voltage excursions.
+
+\subsection{Fixed XGBoost and PSO Tuning}
+XGBoost adds regression trees to minimize a regularized training objective \cite{xgb}. Both classifiers used version 3.4.1 with the binary logistic objective, histogram tree construction, a maximum of 128 histogram bins, equal class weighting, and seed 42. A run was predicted unstable when its estimated probability was at least 0.50. An always-stable majority classifier provides a reference for class imbalance.
+
+PSO searches over the seven hyperparameters in Table~\ref{tab:params} \cite{pso}. Each particle position $\mathbf{x}_i$ is represented in the unit cube and mapped to the search intervals. Tree count, depth, and minimum child weight are rounded to integers. One particle was initialized at the fixed settings. The other 11 positions were sampled using seed 42. The search evaluated 12 particles in each of 10 generations, including their initial positions in generation 1.
+
+\begin{table}[t]
+\caption{XGBoost Search Ranges and Model Settings}
+\label{tab:params}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Hyperparameter & Range & Fixed & PSO\\
+\midrule
+Number of trees & $[80,400]$ & 200 & 192\\
+Maximum depth & $[2,8]$ & 4 & 3\\
+Learning rate & $[0.02,0.25]$ & 0.05 & 0.194511\\
+Minimum child weight & $[1,12]$ & 1 & 3\\
+Row sampling fraction & $[0.60,1.00]$ & 0.85 & 1.00\\
+Feature sampling fraction & $[0.60,1.00]$ & 0.85 & 0.874738\\
+$L_2$ penalty weight & $[0.1,10.0]$ & 1.0 & 0.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every candidate was scored using the same five grouped folds within the training partition. For fold $k$, a classifier was fitted on the other four folds and evaluated on the held-out fold, yielding accuracy $A_k$ and binary log-loss $L_k$. The optimizer maximized
+\begin{equation}
+J(\mathbf{x}_i)=\frac{1}{5}\sum_{k=1}^{5}A_k
+               -0.001\frac{1}{5}\sum_{k=1}^{5}L_k.
+\end{equation}
+The log-loss penalty gives a small weight to the probability assigned to the true class. The 32 features were selected once from the entire training partition before cross-validation. Consequently, held-out fold labels influenced the gain ranking, which can make the CV scores optimistic. The separate validation and test labels were excluded from feature selection.
+
+Let $\mathbf{p}_i$ denote a particle's best position so far and $\mathbf{g}$ the best position found across the swarm. The updates were
+\begin{align}
+\mathbf{v}_i^{t+1} &= 0.72\mathbf{v}_i^t
++1.49\mathbf{r}_1\odot(\mathbf{p}_i-\mathbf{x}_i^t)\notag\\
+&\quad+1.49\mathbf{r}_2\odot(\mathbf{g}-\mathbf{x}_i^t),\\
+\mathbf{x}_i^{t+1} &= \mathbf{x}_i^t+\mathbf{v}_i^{t+1},
+\end{align}
+where $\odot$ denotes componentwise multiplication and $\mathbf{r}_1,\mathbf{r}_2$ have independent uniform entries on $[0,1]$. The implementation clips velocity and position components to $[-0.25,0.25]$ and $[0,1]$, respectively. PSO retained the first configuration attaining the highest fitness across the search.
+
+\subsection{Final Fitting and Uncertainty}
+The selected configuration and fixed baseline were fitted on the training partition and evaluated on the 681 validation runs after tuning. Both were then refitted on the combined 3,843 training and validation runs with the previously selected features. The final comparison used the same 681 test runs for both models. Instability is the positive class. Recall is the fraction of unstable runs detected, balanced accuracy averages the two class recalls, and average precision summarizes the precision--recall curve across thresholds.
+
+Paired 95\% percentile bootstrap intervals for differences in test F1 and recall were estimated from 2,000 resamples of the 227 test contingency groups with replacement. Each draw retained the three load variants for each sampled group and kept the two predictions paired on each run. The intervals describe uncertainty across test contingencies conditional on the fitted models.
+
+\section{Results and Discussion}
+\subsection{Cross-Validation and Validation}
+PSO evaluated 120 distinct settings and first reached the best fitness in generation 9. The selected configuration yielded 97.91\% mean grouped-CV accuracy, compared with 97.41\% for the fixed configuration. The corresponding fold standard deviations were 0.33 and 0.68 percentage points. Mean fold log-loss decreased from 0.0619 to 0.0614. Both configurations reached 97.94\% validation accuracy. Validation F1 for unstable runs was 0.9694 for fixed XGBoost and 0.9696 for PSO--XGBoost.
+
+Fig.~\ref{fig:search} shows the search trajectory. The accuracy of the best-fitness particle approached a plateau late in the search. The search criterion also includes log-loss, so the maximum fitness can occur at a later generation even when plotted accuracy changes very little. The figure shows the tuning data and does not estimate the improvement on independent contingencies.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{pso_search.png}
+\caption{Mean accuracy over the five training folds during PSO. Swarm best is the accuracy of the best-fitness configuration found so far. The generation mean averages the 12 evaluated particles.}
+\label{fig:search}
+\end{figure}
+
+\subsection{Effect of Measurement Family}
+Table~\ref{tab:signals} compares the fixed model across measurement families. The full selection procedure was repeated on training data for each family. Frequency alone matched the joint model's validation accuracy. It generated one fewer false alarm and missed one additional unstable run. The joint model had the highest average precision, but its margin over the frequency-only model was small. Since this comparison used only the validation partition, the test results support conclusions about the joint model.
+
+\begin{table}[t]
+\caption{Measurement-Family Comparison on Validation Runs}
+\label{tab:signals}
+\centering
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Inputs & No. & Acc. (\%) & F1 & AP & FN & FP\\
+\midrule
+Frequency & 21 & 97.94 & 0.9693 & 0.9948 & 13 & 1\\
+Voltage & 23 & 97.65 & 0.9652 & 0.9916 & 12 & 4\\
+Both & 32 & 97.94 & 0.9694 & 0.9959 & 12 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Held-Out Performance}
+As shown in Table~\ref{tab:performance}, both XGBoost classifiers correctly classified 661 of the 681 held-out runs. The always-stable classifier achieved 66.81\% accuracy because 455 runs were stable, but detected none of the 226 unstable runs. PSO--XGBoost detected 218 unstable runs compared with 216 for the fixed model. The false-alarm count rose from 10 to 12, leaving test accuracy unchanged.
+
+Fig.~\ref{fig:prcurve} plots the precision--recall curves. The two traces follow similar paths, consistent with test average precision of 0.9945 and 0.9947. The markers locate the common classification threshold of 0.50 on each curve. The change at this threshold was towards higher recall and slightly lower precision. Deploying a different threshold would require selecting it with validation data and evaluating it on a fresh test set.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{test_precision_recall.png}
+\caption{Precision--recall performance across probability thresholds. The dashed line gives the unstable fraction of the test set. The two markers show performance at threshold 0.50.}
+\label{fig:prcurve}
+\end{figure}
+
+\begin{table}[t]
+\caption{Performance on the 681 Held-Out Test Runs}
+\label{tab:performance}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Metric & Majority & Fixed XGBoost & PSO--XGBoost\\
+\midrule
+Accuracy (\%)          & 66.81 & 97.06 & 97.06\\
+Balanced accuracy (\%) & 50.00 & 96.69 & 96.91\\
+Precision (\%)         & 0.00 & 95.58 & 94.78\\
+Recall (\%)            & 0.00 & 95.58 & 96.46\\
+Unstable-case F1       & 0.0000 & 0.9558 & 0.9561\\
+Average precision     & 0.3319 & 0.9945 & 0.9947\\
+\midrule
+True negatives        & 455 & 445 & 443\\
+False positives       & 0 & 10 & 12\\
+False negatives       & 226 & 10 & 8\\
+True positives        & 0 & 216 & 218\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:intervals} shows the paired differences. The PSO-minus-fixed change in F1 was $+0.04$ percentage points with a paired 95\% interval of $[-1.01,1.13]$. The corresponding recall change was $+0.88$ percentage points with an interval of $[-0.53,2.74]$. Both intervals include zero, so the observed changes provide limited evidence of a consistent benefit across contingencies.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.40cm,y=0.64cm,font=\scriptsize]
+\draw[gray,dashed] (0,0.13)--(0,2.48);
+\draw (-1.22,0)--(2.84,0);
+\foreach \x in {-1,0,1,2}{
+  \draw (\x,0.08)--(\x,-0.08) node[below] {\x};
+}
+\foreach \y/\lo/\hi/\mean/\name in {1/-0.53/2.74/0.88/Recall,2/-1.01/1.13/0.04/F1}{
+  \node[anchor=east] at (-1.22,\y) {\name};
+  \draw[thick] (\lo,\y)--(\hi,\y);
+  \draw (\lo,\y-0.11)--(\lo,\y+0.11) (\hi,\y-0.11)--(\hi,\y+0.11);
+  \fill (\mean,\y) circle (2pt);
+}
+\node at (0.81,-0.96) {PSO minus fixed (percentage points)};
+\end{tikzpicture}
+\caption{Test differences and paired 95\% contingency bootstrap intervals. Positive values favour PSO--XGBoost.}
+\label{fig:intervals}
+\end{figure}
+
+\subsection{Errors by Loading Condition and Disturbance}
+Table~\ref{tab:load_error} compares the operating conditions. The heavy-load subset contained 120 of the 226 unstable test runs, and its miss count fell from five to three after tuning. The false-alarm count increased by two at base load and stayed the same at the other load levels. Both error counts were unchanged in the light-load subset.
+
+\begin{table}[t]
+\caption{Test Errors by Operating Condition}
+\label{tab:load_error}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrr rrrr@{}}
+\toprule
+ & & & \multicolumn{2}{c}{Fixed} & \multicolumn{2}{c}{PSO}\\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Load & Runs & Unstable & FN & FP & FN & FP\\
+\midrule
+98\% & 227 & 40 & 1 & 5 & 1 & 5\\
+100\% & 227 & 66 & 4 & 4 & 4 & 6\\
+102\% & 227 & 120 & 5 & 1 & 3 & 1\\
+\midrule
+All & 681 & 226 & 10 & 10 & 8 & 12\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All missed unstable runs and all false alarms involved two simultaneous events. Table~\ref{tab:event_error} identifies the three event families in which the models made errors. For paired line faults, both models missed 4 of 127 unstable runs.
+
+Fig.~\ref{fig:miss_prob} compares scores for the eight unstable runs missed by PSO. Seven were also missed by the fixed model. The remaining case, a base-load pair of line faults, received a fixed-model probability of 0.6931 and a tuned-model probability of 0.3931. Together with the overall miss counts, the seven shared misses imply that PSO correctly flagged three unstable runs that the fixed model missed, and introduced one new miss. The plotted cases are the PSO misses at threshold 0.50.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=8.05cm,y=0.47cm,font=\scriptsize]
+\foreach \x/\lab in {0/0,0.25/0.25,0.5/0.50,0.75/0.75}{
+  \draw[gray!35] (\x,0)--(\x,8.55);
+  \node[below] at (\x,-0.11) {\lab};
+}
+\draw[dashed,gray!80] (0.5,0)--(0.5,8.55);
+\foreach \y/\id/\p/\q in {
+  8/74/0.1727/0.0759,7/1607/0.0536/0.1075,
+  6/714/0.1351/0.2078,5/1687/0.1082/0.2254,
+  4/2605/0.2103/0.3068,3/1097/0.4213/0.3573,
+  2/260/0.6931/0.3931,1/3264/0.4059/0.3998}{
+  \node[left] at (-0.005,\y) {\id};
+  \draw[gray] (\p,\y+0.14)--(\q,\y-0.14);
+  \draw[fill=white] (\p,\y+0.14) circle (2.15pt);
+  \fill (\q,\y-0.14) circle (1.85pt);
+}
+\draw (0,8.55)--(0,0)--(0.75,0);
+\node[rotate=90] at (-0.10,4.25) {Simulation ID};
+\node at (0.37,-1.1) {Estimated probability of instability};
+\draw[fill=white] (0.05,9.1) circle (2.15pt) node[right] {Fixed};
+\fill (0.24,9.1) circle (1.85pt) node[right] {PSO};
+\draw[dashed,gray!80] (0.39,9.1)--(0.445,9.1) node[right] {Threshold};
+\end{tikzpicture}
+\caption{Prediction scores for the eight unstable test runs missed by PSO--XGBoost. Simulation IDs identify the runs in the full dataset.}
+\label{fig:miss_prob}
+\end{figure} The paired-line-fault family contributed the most false alarms for both models. The combination of a line fault and load disconnection accounted for the decrease of two missed runs in the aggregate. A model can still miss a different individual case within a family even when its total miss count is the same. These comparisons are descriptive. For example, only two of the 27 single-event test runs were unstable, so detecting both establishes little about recall for single events more broadly.
+
+\begin{table}[t]
+\caption{Test Disturbance Families with Classification Errors}
+\label{tab:event_error}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrr rrrr@{}}
+\toprule
+ & & & \multicolumn{2}{c}{Fixed} & \multicolumn{2}{c}{PSO}\\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Event pair & Runs & Unstable & FN & FP & FN & FP\\
+\midrule
+Two line faults & 207 & 127 & 4 & 7 & 4 & 9\\
+Line fault and generator trip & 147 & 52 & 2 & 3 & 2 & 3\\
+Line fault and load loss & 183 & 41 & 4 & 0 & 2 & 0\\
+Other test cases & 144 & 6 & 0 & 0 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sensitivity to Observation-Window Length}
+Table~\ref{tab:window_sensitivity} compares the reported results for observation windows of 200, 300, 400, 500, and 600~ms. Each experiment reports 681 test runs from 227 contingencies, including 226 unstable and 455 stable runs. The comparison describes the fitted models reported at each window length. Changes can reflect both the information in the window and the configuration selected during training and tuning.
+
+\begin{table}[t]
+\caption{Observation-Window Sensitivity on the Test Runs}
+\label{tab:window_sensitivity}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Accuracy (\%)} &
+ \multicolumn{4}{c}{PSO--XGBoost}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-7}
+Window & Fixed & PSO & Recall (\%) & F1 & FN & FP\\
+\midrule
+200 ms & 96.04 & 95.74 & 92.48 & 0.9351 & 17 & 12\\
+300 ms & 96.77 & 96.33 & 92.04 & 0.9433 & 18 & 7\\
+400 ms & 96.92 & 96.92 & 95.13 & 0.9534 & 11 & 10\\
+\textbf{500 ms} & \textbf{97.06} & \textbf{97.06} & \textbf{96.46} &
+ \textbf{0.9561} & \textbf{8} & \textbf{12}\\
+600 ms & 97.80 & 98.24 & 98.23 & 0.9737 & 4 & 8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:window_sensitivity} shows the increase in test accuracy across the evaluated windows. Extending the PSO--XGBoost input from 200 to 500~ms increased accuracy by 1.32 percentage points and reduced missed unstable runs from 17 to 8. Moving from 400 to 500~ms detected three additional unstable runs but introduced two additional false alarms. This gave one more correct classification overall, equivalent to approximately 0.15 percentage points of accuracy from the underlying counts.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.35cm,y=0.66cm,font=\scriptsize]
+\foreach \y in {0,1,2,3,4}{
+  \draw[gray!30] (0,\y)--(4,\y);
+}
+\foreach \y/\lab in {0/95,1/96,2/97,3/98,4/99}{
+  \node[anchor=east] at (-0.06,\y) {\lab};
+}
+\draw[gray,densely dashed] (3,0)--(3,4);
+\draw (0,4)--(0,0)--(4,0);
+\foreach \x/\lab in {0/200,1/300,2/400,3/500,4/600}{
+  \draw (\x,0)--(\x,-0.10) node[below] {\lab};
+}
+\draw[gray!75,thick,dashed] plot coordinates
+ {(0,1.04) (1,1.77) (2,1.92) (3,2.06) (4,2.80)};
+\foreach \x/\y in {0/1.04,1/1.77,2/1.92,3/2.06,4/2.80}{
+  \draw[gray!75,fill=white] (\x,\y) circle (2.2pt);
+}
+\draw[black,thick] plot coordinates
+ {(0,0.74) (1,1.33) (2,1.92) (3,2.06) (4,3.24)};
+\foreach \x/\y in {0/0.74,1/1.33,2/1.92,3/2.06,4/3.24}{
+  \fill (\x,\y) circle (1.7pt);
+}
+\draw[gray!75,thick,dashed] (0.0,4.55)--(0.34,4.55)
+ node[right] {Fixed XGBoost};
+\draw[black,thick] (2.05,4.55)--(2.39,4.55)
+ node[right] {PSO--XGBoost};
+\node[rotate=90] at (-0.57,2) {Test accuracy (\%)};
+\node at (2,-0.87) {Observation-window length (ms)};
+\end{tikzpicture}
+\caption{Reported test accuracy versus window length. The vertical line marks the selected 500-ms operating window.}
+\label{fig:window_sensitivity}
+\end{figure}
+
+The 500-ms window is retained as the nominal operating point to provide an earlier assessment while achieving 97.06\% accuracy and 96.46\% unstable-case recall. For line faults, it makes the input available 670~ms after fault onset, comprising 170~ms to scheduled clearance and 500~ms of observation. A 600-ms window moves input availability to 770~ms and gives better measured performance, with 98.24\% accuracy, four missed unstable runs, and eight false alarms. Selecting 500~ms therefore accepts four additional misses and four additional false alarms in return for a 100-ms reduction in observation delay. This is an operating preference for earlier assessment. The comparison does not establish a globally optimal window or show that performance saturates at 500~ms. The window comparisons are descriptive, since the test results have already been examined.
+
+\subsection{Practical Scope}
+The input window ends 0.50~s after a disturbance without a line fault and 0.67~s after a disturbance involving a line fault. These are observation delays. Online application would additionally require event timing, synchronized measurements, communications, feature extraction, and inference. CPU inference measured on batches of precomputed features does not characterize this end-to-end delay.
+
+The reported scores and model settings are from the saved Colab run (Python 3.13.18, NumPy 2.4.6, pandas 2.2.3, scikit-learn 1.6.1, and XGBoost 3.4.1). The experiment covers one connected network, three nearby load levels, a fixed clearing time, and a 10-s reference horizon. Performance under field measurement noise, alternative topologies, and different clearing times remains untested. The exporter requests fault clearing twice using the same fault index for paired line faults, so complete simulation logs or traces would be needed to verify the switching sequence across those runs. Future evaluation could also repeat feature selection inside each training fold to remove the dependence of the feature ranking on held-out fold labels.
+
+\section{Conclusion}
+For the stated IEEE 39-bus simulation conditions, 500-ms voltage and frequency summaries supported 97.06\% held-out test accuracy for both fixed and PSO-tuned XGBoost. PSO selected a different configuration and increased mean grouped-CV accuracy from 97.41\% to 97.91\%. On the test set, tuning reduced missed unstable runs from 10 to 8 while increasing false alarms from 10 to 12. The paired intervals for recall and F1 included zero. The fixed configuration remains a strong baseline for this dataset, while the tuned configuration yields a small observed shift toward detecting instability at the chosen threshold. Window-length sensitivity showed higher accuracy at 600~ms. The 500-ms operating window was retained for its 100-ms earlier input availability, with the associated error trade-off reported explicitly.
+
+
+\begin{thebibliography}{00}
+\bibitem{kundur}
+P. Kundur \emph{et al.}, \textquotedblleft Definition and classification of power system stability: IEEE/CIGRE joint task force on stability terms and definitions,\textquotedblright\ \emph{IEEE Trans. Power Syst.}, vol. 19, no. 2, pp. 1387--1401, May 2004, doi: 10.1109/TPWRS.2004.825981.
+
+\bibitem{chenTsa}
+M. Chen, Q. Liu, S. Chen, Y. Liu, C.-H. Zhang, and R. Liu, \textquotedblleft XGBoost-based algorithm interpretation and application on post-fault transient stability status prediction of power system,\textquotedblright\ \emph{IEEE Access}, vol. 7, pp. 13149--13158, 2019, doi: 10.1109/ACCESS.2019.2893448.
+
+\bibitem{liFm}
+N. Li, B. Li, and L. Gao, \textquotedblleft Transient stability assessment of power system based on XGBoost and factorization machine,\textquotedblright\ \emph{IEEE Access}, vol. 8, pp. 28403--28414, 2020, doi: 10.1109/ACCESS.2020.2969446.
+
+\bibitem{yan}
+R. Yan, G. Geng, Q. Jiang, and Y. Li, \textquotedblleft Fast transient stability batch assessment using cascaded convolutional neural networks,\textquotedblright\ \emph{IEEE Trans. Power Syst.}, vol. 34, no. 4, pp. 2802--2813, Jul. 2019, doi: 10.1109/TPWRS.2019.2895592.
+
+\bibitem{notebook}
+R. A. L. S. Ranasinghe and P. H. G. D. Dilhara, \textquotedblleft Transient stability prediction using PSO--XGBoost,\textquotedblright\ EE4750 project notebook, University of Moratuwa, 2026. [Online]. Available: \url{https://colab.research.google.com/drive/1yW-FemBCz4Ay4YigfLn2KqZnjzQ4QlYw?usp=sharing}
+
+\bibitem{xgb}
+T. Chen and C. Guestrin, \textquotedblleft XGBoost: A scalable tree boosting system,\textquotedblright\ in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowl. Discovery Data Mining}, 2016, pp. 785--794, doi: 10.1145/2939672.2939785.
+
+\bibitem{pso}
+J. Kennedy and R. Eberhart, \textquotedblleft Particle swarm optimization,\textquotedblright\ in \emph{Proc. IEEE Int. Conf. Neural Netw.}, 1995, vol. 4, pp. 1942--1948, doi: 10.1109/ICNN.1995.488968.
+\end{thebibliography}
+
+\end{document}
