@@ -1,5 +1,5 @@
 # Transient-Stability-Prediction-Using-PSO-XGBoost
-# Transient Stability Prediction Using PSO–XGBoost
+
 
 Early prediction of transient rotor-angle stability in the IEEE 39-bus system using voltage and frequency measurements, with fixed and particle-swarm-tuned XGBoost.
 
